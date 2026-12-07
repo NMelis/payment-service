@@ -28,7 +28,7 @@ from app.messaging import (
 )
 from app.schemas import PaymentCreatedEvent
 from app.services.gateway import PaymentGatewayEmulator
-from app.services.processing import PaymentGateway, PaymentNotFoundError, process_payment
+from app.services.processing import PaymentGateway, PermanentProcessingError, process_payment
 from app.uow import UnitOfWorkFactory, unit_of_work_factory
 
 logger = logging.getLogger(__name__)
@@ -55,9 +55,9 @@ def build_consumer(
         attempt = int(message.headers.get(ATTEMPT_HEADER, 1))
         try:
             await process_payment(event.payment_id, uow_factory, gateway, http_client)
-        except PaymentNotFoundError:
-            # Payment and event are committed together, so a retry can't fix this.
-            logger.error("Payment %s does not exist, dead-lettering", event.payment_id)
+        except PermanentProcessingError as error:
+            # Payment not found, or the merchant rejected the webhook for good (4xx).
+            logger.error("Payment %s: %r, dead-lettering", event.payment_id, error)
             raise
         except Exception as error:
             if attempt >= settings.max_attempts:

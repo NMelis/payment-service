@@ -4,6 +4,7 @@ import asyncio
 import time
 import uuid
 
+import httpx
 import pytest
 from faststream.rabbit import RabbitBroker
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -68,7 +69,7 @@ async def test_failed_webhook_is_retried_with_exponential_backoff(
 ) -> None:
     payment_id = await create_pending_payment(session_factory)
     gateway = FakeGateway(PaymentStatus.SUCCEEDED)
-    receiver.status_codes = [500, 500]  # the third attempt succeeds
+    receiver.responses = [500, 500]  # the third attempt succeeds
     await start_consumer(gateway)
 
     await publish_event(broker, payment_id)
@@ -92,7 +93,7 @@ async def test_message_is_dead_lettered_after_max_attempts(
     settings: Settings,
 ) -> None:
     payment_id = await create_pending_payment(session_factory)
-    receiver.status_codes = [500] * 10
+    receiver.responses = [500] * 10
     await start_consumer(FakeGateway(PaymentStatus.SUCCEEDED))
 
     await publish_event(broker, payment_id)
@@ -103,6 +104,39 @@ async def test_message_is_dead_lettered_after_max_attempts(
     assert dead_letter.body == f'{{"payment_id":"{payment_id}"}}'.encode()
 
 
+async def test_unreachable_merchant_is_retried(
+    start_consumer: StartConsumer,
+    broker: RabbitBroker,
+    session_factory: async_sessionmaker,
+    receiver: WebhookReceiver,
+) -> None:
+    payment_id = await create_pending_payment(session_factory)
+    receiver.responses = [httpx.ConnectError("Connection refused")]
+    await start_consumer(FakeGateway(PaymentStatus.SUCCEEDED))
+
+    await publish_event(broker, payment_id)
+    await wait_until(lambda: len(receiver.received) == 2)
+
+    assert receiver.payloads[1]["status"] == "succeeded"
+
+
+async def test_rejected_webhook_is_dead_lettered_without_retries(
+    start_consumer: StartConsumer,
+    broker: RabbitBroker,
+    session_factory: async_sessionmaker,
+    receiver: WebhookReceiver,
+) -> None:
+    payment_id = await create_pending_payment(session_factory)
+    receiver.responses = [404]  # e.g. a wrong webhook_url: retrying won't fix it
+    await start_consumer(FakeGateway(PaymentStatus.SUCCEEDED))
+
+    await publish_event(broker, payment_id)
+    dead_letter = await wait_for_dead_letter(broker)
+
+    assert len(receiver.received) == 1
+    assert ATTEMPT_HEADER not in dead_letter.headers
+
+
 async def test_failed_retry_scheduling_dead_letters_the_message(
     start_consumer: StartConsumer,
     broker: RabbitBroker,
@@ -110,7 +144,7 @@ async def test_failed_retry_scheduling_dead_letters_the_message(
     receiver: WebhookReceiver,
 ) -> None:
     payment_id = await create_pending_payment(session_factory)
-    receiver.status_codes = [500]
+    receiver.responses = [500]
     # No delay queue is declared for this delay, so publishing the retry fails. The message
     # must be dead-lettered, not requeued into an immediate redelivery loop.
     await start_consumer(FakeGateway(PaymentStatus.SUCCEEDED), retry_base_delay=0.777)

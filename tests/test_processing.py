@@ -8,7 +8,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.dto import PaymentDTO
 from app.models import Payment, PaymentStatus
 from app.services.gateway import PaymentGatewayEmulator
-from app.services.processing import PaymentNotFoundError, process_payment
+from app.services.processing import (
+    PaymentNotFoundError,
+    WebhookRejectedError,
+    process_payment,
+)
 from app.uow import UnitOfWorkFactory
 from tests.fakes import FakeGateway, WebhookReceiver, create_pending_payment
 
@@ -77,15 +81,31 @@ async def test_concurrent_duplicates_agree_on_one_result(
     assert [p["status"] for p in receiver.payloads] == [stored.value, stored.value]
 
 
-async def test_webhook_error_response_raises(
-    session_factory: async_sessionmaker, uow_factory: UnitOfWorkFactory
+@pytest.mark.parametrize(
+    "response, error",
+    [
+        (503, httpx.HTTPStatusError),
+        (429, httpx.HTTPStatusError),
+        (408, httpx.HTTPStatusError),
+        (httpx.ConnectError("Connection refused"), httpx.ConnectError),
+        (404, WebhookRejectedError),
+        (410, WebhookRejectedError),
+        (301, WebhookRejectedError),
+    ],
+    ids=["503", "429", "408", "unreachable", "404", "410", "301"],
+)
+async def test_webhook_failure_is_retryable_or_permanent(
+    session_factory: async_sessionmaker,
+    uow_factory: UnitOfWorkFactory,
+    response: int | httpx.HTTPError,
+    error: type[Exception],
 ) -> None:
     payment_id = await create_pending_payment(session_factory)
     receiver = WebhookReceiver()
-    receiver.status_codes = [503]
+    receiver.responses = [response]
 
     async with receiver.client() as http_client:
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(error):
             await process_payment(
                 payment_id, uow_factory, FakeGateway(PaymentStatus.SUCCEEDED), http_client
             )

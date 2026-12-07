@@ -35,16 +35,20 @@ class FakeGateway:
 
 
 class WebhookReceiver:
-    """Merchant endpoint stub: records webhooks, answers with queued status codes, then 200."""
+    """Merchant endpoint stub: records webhooks, then answers with the queued responses
+    (a status code, or an exception to raise, such as a connection error), then 200."""
 
     def __init__(self) -> None:
-        self.status_codes: list[int] = []
+        self.responses: list[int | httpx.HTTPError] = []
         self.received: list[tuple[float, dict[str, Any]]] = []
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         assert str(request.url) == WEBHOOK_URL
         self.received.append((time.monotonic(), json.loads(request.content)))
-        return httpx.Response(self.status_codes.pop(0) if self.status_codes else 200)
+        response = self.responses.pop(0) if self.responses else 200
+        if isinstance(response, httpx.HTTPError):
+            raise response
+        return httpx.Response(response)
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self.handle))

@@ -13,8 +13,20 @@ class PaymentGateway(Protocol):
     async def charge(self, payment: PaymentDTO) -> PaymentStatus: ...
 
 
-class PaymentNotFoundError(Exception):
+# Merchant responses worth retrying besides 5xx: the request may succeed later.
+RETRYABLE_STATUS_CODES = {408, 429}
+
+
+class PermanentProcessingError(Exception):
+    """A failure that retrying the same message won't fix."""
+
+
+class PaymentNotFoundError(PermanentProcessingError):
     pass
+
+
+class WebhookRejectedError(PermanentProcessingError):
+    """The merchant refused the webhook for good, e.g. 404 or 410 for a wrong URL."""
 
 
 async def process_payment(
@@ -46,7 +58,11 @@ async def process_payment(
 
 
 async def send_webhook(http_client: httpx.AsyncClient, payment: PaymentDTO) -> None:
-    """POST the payment result to the merchant. Any non-2xx response is an error."""
+    """POST the payment result to the merchant.
+
+    Raises WebhookRejectedError if a retry can't help, and httpx errors (network errors,
+    timeouts, 5xx, 408, 429) if it can.
+    """
     webhook = PaymentWebhook(
         payment_id=payment.id,
         status=payment.status,
@@ -59,4 +75,8 @@ async def send_webhook(http_client: httpx.AsyncClient, payment: PaymentDTO) -> N
         content=webhook.model_dump_json(),
         headers={"Content-Type": "application/json"},
     )
-    response.raise_for_status()
+    if response.is_success:
+        return
+    if response.is_server_error or response.status_code in RETRYABLE_STATUS_CODES:
+        response.raise_for_status()
+    raise WebhookRejectedError(f"merchant answered HTTP {response.status_code}")
