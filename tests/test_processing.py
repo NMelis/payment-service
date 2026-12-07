@@ -6,7 +6,8 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.dto import PaymentDTO
-from app.models import Payment, PaymentStatus
+from app.enums import PaymentStatus
+from app.models import Payment
 from app.services.gateway import PaymentGatewayEmulator
 from app.services.processing import (
     PaymentNotFoundError,

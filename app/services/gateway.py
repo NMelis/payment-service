@@ -3,7 +3,7 @@ import random
 from dataclasses import dataclass
 
 from app.dto import PaymentDTO
-from app.models import PaymentStatus
+from app.enums import PaymentStatus
 
 
 @dataclass(frozen=True)

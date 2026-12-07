@@ -1,7 +1,8 @@
 """Data transfer objects: what repositories return and services and views work with.
 
-ORM models never leave the repositories. DTOs are immutable snapshots of stored data, so
-nothing outside a repository can change the database by changing an object.
+ORM models never leave the repositories. DTOs are plain frozen models (fields can't be
+reassigned), detached from any database session: changing one never changes the database.
+They know nothing about the ORM; mapping to and from it is the repositories' job.
 """
 
 import uuid
@@ -9,9 +10,9 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
-from app.models import Currency, PaymentStatus
+from app.enums import Currency, PaymentStatus
 
 
 class DTO(BaseModel):
@@ -35,8 +36,7 @@ class PaymentDTO(DTO):
     amount: Decimal
     currency: Currency
     description: str
-    # The ORM attribute is `meta`: SQLAlchemy reserves `metadata` on models.
-    metadata: dict[str, Any] = Field(validation_alias="meta")
+    metadata: dict[str, Any]
     webhook_url: str
     status: PaymentStatus
     created_at: datetime
@@ -47,5 +47,3 @@ class OutboxEventDTO(DTO):
     id: uuid.UUID
     routing_key: str
     payload: dict[str, Any]
-    created_at: datetime
-    published_at: datetime | None

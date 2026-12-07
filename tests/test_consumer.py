@@ -10,8 +10,9 @@ from faststream.rabbit import RabbitBroker
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import Settings
+from app.enums import PaymentStatus
 from app.messaging import ATTEMPT_HEADER, PAYMENTS_DLQ, PAYMENTS_EXCHANGE, PAYMENTS_NEW_ROUTING_KEY
-from app.models import Payment, PaymentStatus
+from app.models import Payment
 from tests.fakes import (
     FakeGateway,
     StartConsumer,

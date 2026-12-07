@@ -8,7 +8,7 @@ from typing import Annotated, Any
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl
 
 from app.dto import NewPaymentDTO
-from app.models import Currency, PaymentStatus
+from app.enums import Currency, PaymentStatus
 
 Amount = Annotated[
     Decimal,

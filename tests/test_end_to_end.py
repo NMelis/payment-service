@@ -6,7 +6,7 @@ from faststream.rabbit import RabbitBroker
 from httpx import AsyncClient
 
 from app.config import Settings
-from app.models import PaymentStatus
+from app.enums import PaymentStatus
 from app.workers.outbox_relay import run_relay
 from tests.fakes import WEBHOOK_URL, FakeGateway, StartConsumer, WebhookReceiver, wait_until
 

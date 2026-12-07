@@ -5,7 +5,24 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dto import NewPaymentDTO, PaymentDTO
-from app.models import Payment, PaymentStatus
+from app.enums import PaymentStatus
+from app.models import Payment
+
+
+def _to_dto(payment: Payment) -> PaymentDTO:
+    return PaymentDTO(
+        id=payment.id,
+        idempotency_key=payment.idempotency_key,
+        request_hash=payment.request_hash,
+        amount=payment.amount,
+        currency=payment.currency,
+        description=payment.description,
+        metadata=payment.meta,  # `metadata` is reserved by SQLAlchemy on models
+        webhook_url=payment.webhook_url,
+        status=payment.status,
+        created_at=payment.created_at,
+        processed_at=payment.processed_at,
+    )
 
 
 class PaymentRepository:
@@ -18,7 +35,7 @@ class PaymentRepository:
         # populate_existing: read the stored row even if the session still holds an older copy
         # (identity-map entries live until garbage-collected, so don't depend on timing).
         payment = await self._session.get(Payment, payment_id, populate_existing=True)
-        return None if payment is None else PaymentDTO.model_validate(payment)
+        return None if payment is None else _to_dto(payment)
 
     async def get_or_create(self, new: NewPaymentDTO) -> tuple[PaymentDTO, bool]:
         """Insert a payment unless one with this idempotency key already exists.
@@ -42,13 +59,15 @@ class PaymentRepository:
             .returning(Payment)
         )
         if created is not None:
-            return PaymentDTO.model_validate(created), True
+            return _to_dto(created), True
         # READ COMMITTED: each statement takes a fresh snapshot, and ON CONFLICT waited for
         # the winner to commit, so its row is visible here.
         existing = await self._session.execute(
-            select(Payment).where(Payment.idempotency_key == new.idempotency_key)
+            select(Payment)
+            .where(Payment.idempotency_key == new.idempotency_key)
+            .execution_options(populate_existing=True)  # see get()
         )
-        return PaymentDTO.model_validate(existing.scalar_one()), False
+        return _to_dto(existing.scalar_one()), False
 
     async def set_result_if_pending(
         self, payment_id: uuid.UUID, status: PaymentStatus
@@ -70,4 +89,4 @@ class PaymentRepository:
             .where(Payment.id == payment_id)
             .execution_options(populate_existing=True)  # see get()
         )
-        return PaymentDTO.model_validate(stored.scalar_one())
+        return _to_dto(stored.scalar_one())

@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import logging
 import signal
+import uuid
 
 from faststream.rabbit import RabbitBroker
 
@@ -31,7 +32,7 @@ async def publish_pending_events(
     """
     async with uow_factory() as uow:
         events = await uow.outbox.lock_unpublished(batch_size)
-        published = []
+        published: list[uuid.UUID] = []
         try:
             for event in events:
                 # Returns only after the broker confirms the message (publisher confirms).

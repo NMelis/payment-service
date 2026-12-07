@@ -10,13 +10,24 @@ from typing import Any
 import httpx
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.dto import PaymentDTO
-from app.models import Currency, Payment, PaymentStatus
+from app.dto import NewPaymentDTO, PaymentDTO
+from app.enums import Currency, PaymentStatus
+from app.models import Payment
 
 WEBHOOK_URL = "https://merchant.example/webhooks/payments"
 WAIT_TIMEOUT = 5  # seconds
 
 StartConsumer = Callable[..., Awaitable[None]]  # the `start_consumer` fixture
+
+NEW_PAYMENT = NewPaymentDTO(  # a sample for repository tests
+    idempotency_key="key-1",
+    request_hash="0" * 64,
+    amount=Decimal("10.00"),
+    currency=Currency.RUB,
+    description="Repository test",
+    metadata={"order_id": 1},
+    webhook_url="https://merchant.example/webhook",
+)
 
 
 class FakeGateway:

@@ -4,7 +4,7 @@ from typing import Protocol
 import httpx
 
 from app.dto import PaymentDTO
-from app.models import PaymentStatus
+from app.enums import PaymentStatus
 from app.schemas import PaymentWebhook
 from app.uow import UnitOfWorkFactory
 

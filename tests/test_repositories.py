@@ -3,21 +3,11 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.dto import NewPaymentDTO
+from app.enums import PaymentStatus
 from app.messaging import PAYMENTS_NEW_ROUTING_KEY
-from app.models import Currency, PaymentStatus
 from app.repositories.outbox import OutboxRepository
 from app.repositories.payments import PaymentRepository
-
-NEW_PAYMENT = NewPaymentDTO(
-    idempotency_key="key-1",
-    request_hash="0" * 64,
-    amount=Decimal("10.00"),
-    currency=Currency.RUB,
-    description="Repository test",
-    metadata={"order_id": 1},
-    webhook_url="https://merchant.example/webhook",
-)
+from tests.fakes import NEW_PAYMENT
 
 
 async def test_get_or_create_returns_existing_payment_for_known_key(

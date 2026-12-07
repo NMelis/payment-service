@@ -9,11 +9,11 @@ from app.repositories.payments import PaymentRepository
 
 
 class UnitOfWork:
-    """One database transaction across the repositories.
+    """A unit of work: repositories sharing one database session and its transaction.
 
     Changes are saved only by `commit()`; leaving the `async with` block without it rolls
-    them back. Each block is its own transaction: get a new unit from the factory for every
-    block, never share one between concurrent tasks.
+    them back. Get a new unit from the factory for every block, and never share one between
+    concurrent tasks.
     """
 
     payments: PaymentRepository
@@ -30,6 +30,9 @@ class UnitOfWork:
 
     async def __aexit__(self, *exc_info: object) -> None:
         await self._session.close()  # rolls back whatever was not committed
+        # Using the unit after its block would silently open a transaction nobody closes:
+        # make that fail loudly instead.
+        del self.payments, self.outbox
 
     async def commit(self) -> None:
         await self._session.commit()
