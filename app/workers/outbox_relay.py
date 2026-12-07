@@ -10,13 +10,12 @@ import logging
 import signal
 
 from faststream.rabbit import RabbitBroker
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import Settings, get_settings
 from app.db import create_engine, create_session_factory
 from app.messaging import PAYMENTS_EXCHANGE, PUBLISH_TIMEOUT, create_broker, declare_topology
-from app.models import OutboxEvent
+from app.repositories.outbox import OutboxRepository
 
 logger = logging.getLogger(__name__)
 
@@ -32,16 +31,9 @@ async def publish_pending_events(
     it are still committed as published: fewer duplicates on the next attempt.
     """
     async with session_factory() as session:
-        events = (
-            await session.scalars(
-                select(OutboxEvent)
-                .where(OutboxEvent.published_at.is_(None))
-                .order_by(OutboxEvent.created_at)
-                .limit(batch_size)
-                # Parallel relays take disjoint batches instead of publishing the same rows.
-                .with_for_update(skip_locked=True)
-            )
-        ).all()
+        outbox = OutboxRepository(session)
+        events = await outbox.lock_unpublished(batch_size)
+        published = []
         try:
             for event in events:
                 # Returns only after the broker confirms the message (publisher confirms).
@@ -54,8 +46,9 @@ async def publish_pending_events(
                     mandatory=True,
                     timeout=PUBLISH_TIMEOUT,
                 )
-                event.published_at = func.now()
+                published.append(event.id)
         finally:
+            await outbox.mark_published(published)
             await session.commit()
     return len(events)
 

@@ -2,7 +2,8 @@ import asyncio
 import random
 from dataclasses import dataclass
 
-from app.models import Payment, PaymentStatus
+from app.dto import PaymentDTO
+from app.models import PaymentStatus
 
 
 @dataclass(frozen=True)
@@ -13,7 +14,7 @@ class PaymentGatewayEmulator:
     max_delay: float
     success_rate: float
 
-    async def charge(self, payment: Payment) -> PaymentStatus:
+    async def charge(self, payment: PaymentDTO) -> PaymentStatus:
         await asyncio.sleep(random.uniform(self.min_delay, self.max_delay))
         if random.random() < self.success_rate:
             return PaymentStatus.SUCCEEDED

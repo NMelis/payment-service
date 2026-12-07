@@ -2,15 +2,16 @@ import uuid
 from typing import Protocol
 
 import httpx
-from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.models import Payment, PaymentStatus
+from app.dto import PaymentDTO
+from app.models import PaymentStatus
+from app.repositories.payments import PaymentRepository
 from app.schemas import PaymentWebhook
 
 
 class PaymentGateway(Protocol):
-    async def charge(self, payment: Payment) -> PaymentStatus: ...
+    async def charge(self, payment: PaymentDTO) -> PaymentStatus: ...
 
 
 class PaymentNotFoundError(Exception):
@@ -29,7 +30,8 @@ async def process_payment(
     while the payment is pending, and the webhook always reports the stored result.
     """
     async with session_factory() as session:
-        payment = await session.get(Payment, payment_id)
+        payments = PaymentRepository(session)
+        payment = await payments.get(payment_id)
         if payment is None:
             raise PaymentNotFoundError(payment_id)
         # End the read transaction: no DB connection is held while the gateway works.
@@ -37,21 +39,15 @@ async def process_payment(
 
         if payment.status == PaymentStatus.PENDING:
             status = await gateway.charge(payment)
-            # The status guard makes a concurrent duplicate delivery a no-op
-            # instead of overwriting the result of the one that finished first.
-            await session.execute(
-                update(Payment)
-                .where(Payment.id == payment.id, Payment.status == PaymentStatus.PENDING)
-                .values(status=status, processed_at=func.now())
-                .execution_options(synchronize_session=False)
-            )
+            # A concurrent duplicate delivery may have stored its result first:
+            # the stored payment is what the webhook reports.
+            payment = await payments.set_result_if_pending(payment.id, status)
             await session.commit()
-            await session.refresh(payment)
 
     await send_webhook(http_client, payment)
 
 
-async def send_webhook(http_client: httpx.AsyncClient, payment: Payment) -> None:
+async def send_webhook(http_client: httpx.AsyncClient, payment: PaymentDTO) -> None:
     """POST the payment result to the merchant. Any non-2xx response is an error."""
     webhook = PaymentWebhook(
         payment_id=payment.id,

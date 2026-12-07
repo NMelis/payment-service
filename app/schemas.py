@@ -7,6 +7,7 @@ from typing import Annotated, Any
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl
 
+from app.dto import NewPaymentDTO
 from app.models import Currency, PaymentStatus
 
 Amount = Annotated[
@@ -29,6 +30,17 @@ class PaymentCreate(BaseModel):
         body = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(body.encode()).hexdigest()
 
+    def to_dto(self, idempotency_key: str) -> NewPaymentDTO:
+        return NewPaymentDTO(
+            idempotency_key=idempotency_key,
+            request_hash=self.fingerprint(),
+            amount=self.amount,
+            currency=self.currency,
+            description=self.description,
+            metadata=self.metadata,
+            webhook_url=str(self.webhook_url),
+        )
+
 
 class PaymentAccepted(BaseModel):
     payment_id: uuid.UUID
@@ -43,7 +55,7 @@ class PaymentRead(BaseModel):
     amount: Decimal
     currency: Currency
     description: str
-    metadata: dict[str, Any] = Field(validation_alias="meta")
+    metadata: dict[str, Any]
     status: PaymentStatus
     idempotency_key: str
     webhook_url: str

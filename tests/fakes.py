@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.dto import PaymentDTO
 from app.models import Currency, Payment, PaymentStatus
 
 WEBHOOK_URL = "https://merchant.example/webhooks/payments"
@@ -26,7 +27,7 @@ class FakeGateway:
         self.delay = delay
         self.calls = 0
 
-    async def charge(self, payment: Payment) -> PaymentStatus:
+    async def charge(self, payment: PaymentDTO) -> PaymentStatus:
         self.calls += 1
         outcome = self.outcomes[min(self.calls, len(self.outcomes)) - 1]
         await asyncio.sleep(self.delay)

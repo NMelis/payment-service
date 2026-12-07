@@ -4,7 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 
 from app.api.dependencies import SessionDep, verify_api_key
-from app.models import Payment
+from app.repositories.payments import PaymentRepository
 from app.schemas import PaymentAccepted, PaymentCreate, PaymentRead
 from app.services.payments import IdempotencyConflictError, create_payment
 
@@ -28,7 +28,7 @@ async def create_payment_endpoint(
     response: Response,
 ) -> PaymentAccepted:
     try:
-        payment, created = await create_payment(session, data, idempotency_key)
+        payment, created = await create_payment(session, data.to_dto(idempotency_key))
     except IdempotencyConflictError:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -43,7 +43,7 @@ async def create_payment_endpoint(
 
 @router.get("/{payment_id}", responses={status.HTTP_404_NOT_FOUND: {}})
 async def get_payment_endpoint(payment_id: uuid.UUID, session: SessionDep) -> PaymentRead:
-    payment = await session.get(Payment, payment_id)
+    payment = await PaymentRepository(session).get(payment_id)
     if payment is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment not found")
     return PaymentRead.model_validate(payment)

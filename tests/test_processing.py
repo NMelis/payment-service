@@ -5,6 +5,7 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.dto import PaymentDTO
 from app.models import Payment, PaymentStatus
 from app.services.gateway import PaymentGatewayEmulator
 from app.services.processing import PaymentNotFoundError, process_payment
@@ -106,4 +107,5 @@ async def test_gateway_emulator_outcome_follows_success_rate(
 ) -> None:
     gateway = PaymentGatewayEmulator(min_delay=0, max_delay=0.01, success_rate=success_rate)
 
-    assert await gateway.charge(Payment()) == expected
+    # The emulator ignores the payment itself.
+    assert await gateway.charge(PaymentDTO.model_construct()) == expected

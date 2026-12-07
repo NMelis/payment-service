@@ -1,0 +1,73 @@
+import uuid
+
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.dto import NewPaymentDTO, PaymentDTO
+from app.models import Payment, PaymentStatus
+
+
+class PaymentRepository:
+    """Data access for payments. Returns DTOs and never commits: the caller owns the transaction."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def get(self, payment_id: uuid.UUID) -> PaymentDTO | None:
+        # populate_existing: read the stored row even if the session still holds an older copy
+        # (identity-map entries live until garbage-collected, so don't depend on timing).
+        payment = await self._session.get(Payment, payment_id, populate_existing=True)
+        return None if payment is None else PaymentDTO.model_validate(payment)
+
+    async def get_or_create(self, new: NewPaymentDTO) -> tuple[PaymentDTO, bool]:
+        """Insert a payment unless one with this idempotency key already exists.
+
+        Returns the stored payment and whether this call created it.
+        """
+        # The unique index decides which of two concurrent requests wins, so there is no
+        # check-then-insert race. The loser's INSERT waits for the winner and does nothing.
+        created = await self._session.scalar(
+            insert(Payment)
+            .values(
+                idempotency_key=new.idempotency_key,
+                request_hash=new.request_hash,
+                amount=new.amount,
+                currency=new.currency,
+                description=new.description,
+                meta=new.metadata,
+                webhook_url=new.webhook_url,
+            )
+            .on_conflict_do_nothing(index_elements=[Payment.idempotency_key])
+            .returning(Payment)
+        )
+        if created is not None:
+            return PaymentDTO.model_validate(created), True
+        # READ COMMITTED: each statement takes a fresh snapshot, and ON CONFLICT waited for
+        # the winner to commit, so its row is visible here.
+        existing = await self._session.execute(
+            select(Payment).where(Payment.idempotency_key == new.idempotency_key)
+        )
+        return PaymentDTO.model_validate(existing.scalar_one()), False
+
+    async def set_result_if_pending(
+        self, payment_id: uuid.UUID, status: PaymentStatus
+    ) -> PaymentDTO:
+        """Store the processing result unless the payment is no longer pending.
+
+        The status guard makes a concurrent duplicate delivery a no-op instead of
+        overwriting the result of the one that finished first. Returns the stored
+        payment, with whichever result won.
+        """
+        await self._session.execute(
+            update(Payment)
+            .where(Payment.id == payment_id, Payment.status == PaymentStatus.PENDING)
+            .values(status=status, processed_at=func.now())
+            .execution_options(synchronize_session=False)
+        )
+        stored = await self._session.execute(
+            select(Payment)
+            .where(Payment.id == payment_id)
+            .execution_options(populate_existing=True)  # see get()
+        )
+        return PaymentDTO.model_validate(stored.scalar_one())
