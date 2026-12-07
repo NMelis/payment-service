@@ -1,7 +1,7 @@
 """Tests run against real PostgreSQL and RabbitMQ: `docker compose up -d postgres rabbitmq`.
 
-A dedicated database (`payments_test`) is recreated from migrations for every test session,
-so the tests never touch the data of a locally running service.
+A dedicated database and RabbitMQ virtual host (both `payments_test`) are recreated for every
+test session, so the tests never touch the data or queues of a locally running service.
 """
 
 import asyncio
@@ -10,7 +10,9 @@ import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import httpx
 import pytest
+from faststream.rabbit import RabbitBroker
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
@@ -19,19 +21,22 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.api.main import create_app
 from app.config import Settings
 from app.db import create_engine, create_session_factory
+from app.messaging import PAYMENTS_DLQ, PAYMENTS_QUEUE, create_broker, declare_topology
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-TEST_DB_NAME = "payments_test"
+TEST_NAME = "payments_test"  # test database and RabbitMQ virtual host
 API_KEY = "test-api-key"
 
 
 @pytest.fixture(scope="session")
 def settings() -> Settings:
     base = Settings(api_key=API_KEY)  # connection URLs come from the environment / .env
-    database_url = make_url(base.database_url).set(database=TEST_DB_NAME)
+    database_url = make_url(base.database_url).set(database=TEST_NAME)
+    rabbitmq_url = httpx.URL(base.rabbitmq_url).copy_with(path=f"/{TEST_NAME}")
     return base.model_copy(
         update={
             "database_url": database_url.render_as_string(hide_password=False),
+            "rabbitmq_url": str(rabbitmq_url),
             "gateway_min_delay": 0,
             "gateway_max_delay": 0,
             "retry_base_delay": 0.05,
@@ -88,3 +93,31 @@ async def client(
         ) as client,
     ):
         yield client
+
+
+async def _recreate_vhost(rabbitmq_url: str) -> None:
+    url = httpx.URL(rabbitmq_url)
+    vhost = url.path.lstrip("/")
+    management_port = os.environ.get("RABBITMQ_MANAGEMENT_PORT", "15672")
+    async with httpx.AsyncClient(
+        base_url=f"http://{url.host}:{management_port}/api",
+        auth=(url.username, url.password),
+    ) as api:
+        await api.delete(f"/vhosts/{vhost}")
+        (await api.put(f"/vhosts/{vhost}")).raise_for_status()
+        permissions = {"configure": ".*", "write": ".*", "read": ".*"}
+        (await api.put(f"/permissions/{vhost}/{url.username}", json=permissions)).raise_for_status()
+
+
+@pytest.fixture(scope="session")
+async def rabbitmq_vhost(settings: Settings) -> None:
+    await _recreate_vhost(settings.rabbitmq_url)
+
+
+@pytest.fixture
+async def broker(settings: Settings, rabbitmq_vhost: None) -> AsyncIterator[RabbitBroker]:
+    async with create_broker(settings) as broker:
+        await declare_topology(broker, settings)
+        for queue in (PAYMENTS_QUEUE, PAYMENTS_DLQ):
+            await (await broker.declare_queue(queue)).purge()
+        yield broker
