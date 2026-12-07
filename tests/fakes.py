@@ -1,0 +1,78 @@
+import asyncio
+import inspect
+import json
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from decimal import Decimal
+from typing import Any
+
+import httpx
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.models import Currency, Payment, PaymentStatus
+
+WEBHOOK_URL = "https://merchant.example/webhooks/payments"
+WAIT_TIMEOUT = 5  # seconds
+
+
+class FakeGateway:
+    """Returns the given outcomes in order and counts the charges."""
+
+    def __init__(self, *outcomes: PaymentStatus, delay: float = 0) -> None:
+        self.outcomes = list(outcomes)
+        self.delay = delay
+        self.calls = 0
+
+    async def charge(self, payment: Payment) -> PaymentStatus:
+        self.calls += 1
+        outcome = self.outcomes[min(self.calls, len(self.outcomes)) - 1]
+        await asyncio.sleep(self.delay)
+        return outcome
+
+
+class WebhookReceiver:
+    """Merchant endpoint stub: records webhooks, answers with queued status codes, then 200."""
+
+    def __init__(self) -> None:
+        self.status_codes: list[int] = []
+        self.received: list[tuple[float, dict[str, Any]]] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == WEBHOOK_URL
+        self.received.append((time.monotonic(), json.loads(request.content)))
+        return httpx.Response(self.status_codes.pop(0) if self.status_codes else 200)
+
+    def client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
+
+    @property
+    def payloads(self) -> list[dict[str, Any]]:
+        return [payload for _, payload in self.received]
+
+
+async def create_pending_payment(session_factory: async_sessionmaker) -> uuid.UUID:
+    payment = Payment(
+        amount=Decimal("100.00"),
+        currency=Currency.USD,
+        description="Test payment",
+        meta={},
+        idempotency_key=str(uuid.uuid4()),
+        request_hash="0" * 64,
+        webhook_url=WEBHOOK_URL,
+    )
+    async with session_factory() as session:
+        session.add(payment)
+        await session.commit()
+    return payment.id
+
+
+async def wait_until(condition: Callable[[], bool | Awaitable[bool]]) -> None:
+    async with asyncio.timeout(WAIT_TIMEOUT):
+        while True:
+            result = condition()
+            if inspect.isawaitable(result):
+                result = await result
+            if result:
+                return
+            await asyncio.sleep(0.02)
