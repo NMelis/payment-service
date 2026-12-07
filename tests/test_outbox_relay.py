@@ -36,12 +36,12 @@ async def drain(broker: RabbitBroker) -> list:
 
 
 async def unpublished(session_factory: async_sessionmaker) -> list[OutboxEvent]:
+    """Published events are deleted, so whatever is left in the outbox is unpublished."""
     async with session_factory() as session:
-        query = select(OutboxEvent).where(OutboxEvent.published_at.is_(None))
-        return list((await session.scalars(query)).all())
+        return list((await session.scalars(select(OutboxEvent))).all())
 
 
-async def test_publishes_pending_events_and_marks_them_published(
+async def test_publishes_pending_events_and_removes_them(
     session_factory: async_sessionmaker, uow_factory: UnitOfWorkFactory, broker: RabbitBroker
 ) -> None:
     events = await add_events(session_factory, 3)
@@ -79,10 +79,10 @@ async def test_unroutable_event_stays_pending(
     assert len(await unpublished(session_factory)) == 1
 
 
-async def test_events_confirmed_before_a_failure_stay_published(
+async def test_events_confirmed_before_a_failure_are_not_published_again(
     session_factory: async_sessionmaker, uow_factory: UnitOfWorkFactory, broker: RabbitBroker
 ) -> None:
-    # Separate commits give the events distinct created_at, i.e. a known publish order.
+    # Ids are time-ordered, so events are published in the order they were added.
     [first] = await add_events(session_factory, 1)
     await add_events(session_factory, 1, routing_key="nowhere")
     await add_events(session_factory, 1)

@@ -78,12 +78,17 @@ class PaymentRepository:
         overwriting the result of the one that finished first. Returns the stored
         payment, with whichever result won.
         """
-        await self._session.execute(
+        # One round trip when this delivery wins, which is the normal case.
+        updated = await self._session.scalar(
             update(Payment)
             .where(Payment.id == payment_id, Payment.status == PaymentStatus.PENDING)
             .values(status=status, processed_at=func.now())
-            .execution_options(synchronize_session=False)
+            .returning(Payment)
+            .execution_options(synchronize_session=False, populate_existing=True)
         )
+        if updated is not None:
+            return _to_dto(updated)
+        # Lost the race: read the result the other delivery stored.
         stored = await self._session.execute(
             select(Payment)
             .where(Payment.id == payment_id)

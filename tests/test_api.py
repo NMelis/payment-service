@@ -43,7 +43,6 @@ async def test_create_payment_stores_payment_and_outbox_event(
     assert len(events) == 1
     assert events[0].routing_key == PAYMENTS_NEW_ROUTING_KEY
     assert events[0].payload == {"payment_id": body["payment_id"]}
-    assert events[0].published_at is None
 
 
 async def test_repeated_request_returns_the_same_payment(

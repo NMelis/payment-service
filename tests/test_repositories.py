@@ -25,6 +25,7 @@ async def test_get_or_create_returns_existing_payment_for_known_key(
         fetched = await payments.get(created.id)
 
     assert (was_created, was_created_again) == (True, False)
+    assert created.id.version == 7  # time-ordered primary key
     assert existing == fetched == created
     assert created.amount == Decimal("10.00")
     assert created.metadata == {"order_id": 1}
@@ -64,7 +65,7 @@ async def test_lock_unpublished_skips_events_locked_by_another_transaction(
         assert len(second_batch) == 1
         assert {e.id for e in first_batch}.isdisjoint(e.id for e in second_batch)
 
-        await first_outbox.mark_published([first_batch[0].id])
+        await first_outbox.delete_published([first_batch[0].id])
         await first.commit()
 
     async with session_factory() as session:

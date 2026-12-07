@@ -47,7 +47,7 @@ async def publish_pending_events(
                 )
                 published.append(event.id)
         finally:
-            await uow.outbox.mark_published(published)
+            await uow.outbox.delete_published(published)
             await uow.commit()
     return len(events)
 
