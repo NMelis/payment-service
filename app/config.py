@@ -9,7 +9,8 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://payments:payments@localhost:5432/payments"
     rabbitmq_url: str = "amqp://guest:guest@localhost:5672/"
-    api_key: SecretStr  # required: no default, so the service never runs with a known key
+    # Required by the API (checked in create_app): no default, so it never runs with a known key.
+    api_key: SecretStr | None = None
 
     # Outbox relay
     outbox_poll_interval: float = Field(default=0.5, gt=0)  # seconds to sleep when nothing to send

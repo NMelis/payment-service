@@ -15,6 +15,8 @@ from app.models import Currency, Payment, PaymentStatus
 WEBHOOK_URL = "https://merchant.example/webhooks/payments"
 WAIT_TIMEOUT = 5  # seconds
 
+StartConsumer = Callable[..., Awaitable[None]]  # the `start_consumer` fixture
+
 
 class FakeGateway:
     """Returns the given outcomes in order and counts the charges."""

@@ -14,6 +14,7 @@ import httpx
 import pytest
 from faststream.rabbit import RabbitBroker
 from httpx import ASGITransport, AsyncClient
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -21,11 +22,27 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.api.main import create_app
 from app.config import Settings
 from app.db import create_engine, create_session_factory
-from app.messaging import PAYMENTS_DLQ, PAYMENTS_QUEUE, create_broker, declare_topology
+from app.messaging import (
+    PAYMENTS_DLQ,
+    PAYMENTS_QUEUE,
+    create_broker,
+    declare_topology,
+    retry_queue,
+)
+from app.workers.consumer import build_consumer
+from tests.fakes import FakeGateway, StartConsumer, WebhookReceiver
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 TEST_NAME = "payments_test"  # test database and RabbitMQ virtual host
 API_KEY = "test-api-key"
+
+
+class TestEnvironment(BaseSettings):
+    """Test-only settings, read like the app's own: environment first, then .env."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    rabbitmq_management_port: int = 15672
 
 
 @pytest.fixture(scope="session")
@@ -59,7 +76,7 @@ async def _recreate_database(database_url: str) -> None:
         "upgrade",
         "head",
         cwd=PROJECT_ROOT,
-        env={**os.environ, "DATABASE_URL": database_url, "API_KEY": API_KEY},
+        env={**os.environ, "DATABASE_URL": database_url},
     )
     assert await migrate.wait() == 0, "alembic upgrade head failed"
 
@@ -98,7 +115,7 @@ async def client(
 async def _recreate_vhost(rabbitmq_url: str) -> None:
     url = httpx.URL(rabbitmq_url)
     vhost = url.path.lstrip("/")
-    management_port = os.environ.get("RABBITMQ_MANAGEMENT_PORT", "15672")
+    management_port = TestEnvironment().rabbitmq_management_port
     async with httpx.AsyncClient(
         base_url=f"http://{url.host}:{management_port}/api",
         auth=(url.username, url.password),
@@ -118,6 +135,37 @@ async def rabbitmq_vhost(settings: Settings) -> None:
 async def broker(settings: Settings, rabbitmq_vhost: None) -> AsyncIterator[RabbitBroker]:
     async with create_broker(settings) as broker:
         await declare_topology(broker, settings)
-        for queue in (PAYMENTS_QUEUE, PAYMENTS_DLQ):
+        retry_queues = [
+            retry_queue(attempt, settings.retry_base_delay)
+            for attempt in range(1, settings.max_attempts)
+        ]
+        for queue in (PAYMENTS_QUEUE, PAYMENTS_DLQ, *retry_queues):
             await (await broker.declare_queue(queue)).purge()
         yield broker
+
+
+@pytest.fixture
+def receiver() -> WebhookReceiver:
+    return WebhookReceiver()
+
+
+@pytest.fixture
+async def start_consumer(
+    settings: Settings,
+    session_factory: async_sessionmaker,
+    broker: RabbitBroker,  # declares the topology and purges the queues
+    receiver: WebhookReceiver,
+) -> AsyncIterator[StartConsumer]:
+    """Starts consumers wired to the test database, broker and webhook receiver."""
+    async with receiver.client() as http_client:
+        consumers: list[RabbitBroker] = []
+
+        async def start(gateway: FakeGateway, **settings_overrides) -> None:
+            consumer_settings = settings.model_copy(update=settings_overrides)
+            consumer = build_consumer(consumer_settings, session_factory, gateway, http_client)
+            await consumer.start()
+            consumers.append(consumer)
+
+        yield start
+        for consumer in consumers:
+            await consumer.stop()

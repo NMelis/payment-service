@@ -12,6 +12,7 @@ router = APIRouter(
     prefix="/api/v1/payments",
     tags=["payments"],
     dependencies=[Depends(verify_api_key)],
+    responses={status.HTTP_401_UNAUTHORIZED: {"description": "Invalid or missing API key"}},
 )
 
 

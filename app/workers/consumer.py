@@ -22,6 +22,7 @@ from app.messaging import (
     ATTEMPT_HEADER,
     PAYMENTS_EXCHANGE,
     PAYMENTS_QUEUE,
+    PUBLISH_TIMEOUT,
     create_broker,
     declare_topology,
     retry_queue,
@@ -58,7 +59,7 @@ def build_consumer(
             # Payment and event are committed together, so a retry can't fix this.
             logger.error("Payment %s does not exist, dead-lettering", event.payment_id)
             raise
-        except Exception:
+        except Exception as error:
             if attempt >= settings.max_attempts:
                 # FastStream logs the traceback when the exception propagates.
                 logger.error(
@@ -67,11 +68,12 @@ def build_consumer(
                     attempt,
                 )
                 raise
+            # Short line: an expected failure (merchant down) needs no traceback here.
             logger.warning(
-                "Attempt %d for payment %s failed, will retry",
+                "Attempt %d for payment %s failed, will retry: %r",
                 attempt,
                 event.payment_id,
-                exc_info=True,
+                error,
             )
             await schedule_retry(broker, message, attempt, settings.retry_base_delay)
 
@@ -81,21 +83,21 @@ def build_consumer(
 async def schedule_retry(
     broker: RabbitBroker, message: RabbitMessage, attempt: int, base_delay: float
 ) -> None:
-    """Republish the message to the delay queue for this attempt; the caller then acks it."""
-    try:
-        await broker.publish(
-            message.body,
-            queue=retry_queue(attempt, base_delay),
-            headers={ATTEMPT_HEADER: attempt + 1},
-            message_id=message.message_id,
-            content_type=message.content_type,
-            persist=True,
-            mandatory=True,
-        )
-    except Exception:
-        # Don't dead-letter a message that still has attempts left: put it back as is.
-        logger.exception("Could not schedule a retry, requeueing the message")
-        await message.nack(requeue=True)
+    """Republish the message to the delay queue for this attempt; the caller then acks it.
+
+    If this publish fails, the error propagates and the message is dead-lettered, where it
+    can be replayed. Requeueing it instead would redeliver it at once, in a tight loop.
+    """
+    await broker.publish(
+        message.body,
+        queue=retry_queue(attempt, base_delay),
+        headers={ATTEMPT_HEADER: attempt + 1},
+        message_id=message.message_id,
+        content_type=message.content_type,
+        persist=True,
+        mandatory=True,
+        timeout=PUBLISH_TIMEOUT,
+    )
 
 
 def create_app() -> FastStream:

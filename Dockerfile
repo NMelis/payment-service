@@ -21,4 +21,4 @@ COPY tools ./tools
 RUN useradd --system --no-create-home app
 USER app
 
-CMD ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "app.api.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

@@ -78,6 +78,21 @@ async def test_unroutable_event_stays_pending(
     assert len(await unpublished(session_factory)) == 1
 
 
+async def test_events_confirmed_before_a_failure_stay_published(
+    session_factory: async_sessionmaker, broker: RabbitBroker
+) -> None:
+    # Separate commits give the events distinct created_at, i.e. a known publish order.
+    [first] = await add_events(session_factory, 1)
+    await add_events(session_factory, 1, routing_key="nowhere")
+    await add_events(session_factory, 1)
+
+    with pytest.raises(PublishError):
+        await publish_pending_events(session_factory, broker, batch_size=10)
+
+    assert [m.message_id for m in await drain(broker)] == [str(first.id)]
+    assert len(await unpublished(session_factory)) == 2
+
+
 async def test_parallel_relays_do_not_publish_an_event_twice(
     session_factory: async_sessionmaker, broker: RabbitBroker
 ) -> None:

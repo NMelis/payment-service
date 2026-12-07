@@ -17,6 +17,9 @@ from app.config import Settings
 PAYMENTS_NEW_ROUTING_KEY = "payments.new"
 PAYMENTS_DLQ_ROUTING_KEY = "payments.new.dlq"
 ATTEMPT_HEADER = "x-attempt"
+# Seconds to wait for a publisher confirm. Without a limit, a broker that blocks publishers
+# (memory or disk alarm) would hang the relay with its outbox rows locked.
+PUBLISH_TIMEOUT = 10
 
 PAYMENTS_EXCHANGE = RabbitExchange("payments", type=ExchangeType.DIRECT, durable=True)
 DEAD_LETTER_EXCHANGE = RabbitExchange("payments.dlx", type=ExchangeType.DIRECT, durable=True)

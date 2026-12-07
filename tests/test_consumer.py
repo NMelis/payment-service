@@ -3,7 +3,6 @@
 import asyncio
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
 
 import pytest
 from faststream.rabbit import RabbitBroker
@@ -12,36 +11,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.config import Settings
 from app.messaging import ATTEMPT_HEADER, PAYMENTS_DLQ, PAYMENTS_EXCHANGE, PAYMENTS_NEW_ROUTING_KEY
 from app.models import Payment, PaymentStatus
-from app.workers.consumer import build_consumer
-from tests.fakes import FakeGateway, WebhookReceiver, create_pending_payment, wait_until
-
-StartConsumer = Callable[..., Awaitable[None]]
-
-
-@pytest.fixture
-def receiver() -> WebhookReceiver:
-    return WebhookReceiver()
-
-
-@pytest.fixture
-async def start_consumer(
-    settings: Settings,
-    session_factory: async_sessionmaker,
-    broker: RabbitBroker,  # declares the topology and purges the queues
-    receiver: WebhookReceiver,
-) -> AsyncIterator[StartConsumer]:
-    async with receiver.client() as http_client:
-        consumers: list[RabbitBroker] = []
-
-        async def start(gateway: FakeGateway, **settings_overrides) -> None:
-            consumer_settings = settings.model_copy(update=settings_overrides)
-            consumer = build_consumer(consumer_settings, session_factory, gateway, http_client)
-            await consumer.start()
-            consumers.append(consumer)
-
-        yield start
-        for consumer in consumers:
-            await consumer.stop()
+from tests.fakes import (
+    FakeGateway,
+    StartConsumer,
+    WebhookReceiver,
+    create_pending_payment,
+    wait_until,
+)
 
 
 async def publish_event(broker: RabbitBroker, payment_id: uuid.UUID | str) -> None:
@@ -125,6 +101,25 @@ async def test_message_is_dead_lettered_after_max_attempts(
     assert len(receiver.received) == settings.max_attempts == 3
     assert dead_letter.headers[ATTEMPT_HEADER] == 3
     assert dead_letter.body == f'{{"payment_id":"{payment_id}"}}'.encode()
+
+
+async def test_failed_retry_scheduling_dead_letters_the_message(
+    start_consumer: StartConsumer,
+    broker: RabbitBroker,
+    session_factory: async_sessionmaker,
+    receiver: WebhookReceiver,
+) -> None:
+    payment_id = await create_pending_payment(session_factory)
+    receiver.status_codes = [500]
+    # No delay queue is declared for this delay, so publishing the retry fails. The message
+    # must be dead-lettered, not requeued into an immediate redelivery loop.
+    await start_consumer(FakeGateway(PaymentStatus.SUCCEEDED), retry_base_delay=0.777)
+
+    await publish_event(broker, payment_id)
+    dead_letter = await wait_for_dead_letter(broker)
+
+    assert len(receiver.received) == 1
+    assert ATTEMPT_HEADER not in dead_letter.headers
 
 
 @pytest.mark.parametrize(

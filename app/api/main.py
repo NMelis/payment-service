@@ -17,8 +17,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    if settings.api_key is None:
+        raise RuntimeError("API_KEY must be set")
+
     app = FastAPI(title="Payment service", version="0.1.0", lifespan=lifespan)
-    app.state.settings = settings or get_settings()
+    app.state.settings = settings
     app.include_router(payments_router)
 
     @app.get("/health", include_in_schema=False)
