@@ -10,12 +10,11 @@ import logging
 import signal
 
 from faststream.rabbit import RabbitBroker
-from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import Settings, get_settings
 from app.db import create_engine, create_session_factory
 from app.messaging import PAYMENTS_EXCHANGE, PUBLISH_TIMEOUT, create_broker, declare_topology
-from app.repositories.outbox import OutboxRepository
+from app.uow import UnitOfWorkFactory, unit_of_work_factory
 
 logger = logging.getLogger(__name__)
 
@@ -23,16 +22,15 @@ MAX_ERROR_BACKOFF = 10  # seconds between attempts while publishing keeps failin
 
 
 async def publish_pending_events(
-    session_factory: async_sessionmaker, broker: RabbitBroker, batch_size: int
+    uow_factory: UnitOfWorkFactory, broker: RabbitBroker, batch_size: int
 ) -> int:
     """Publish one batch of unpublished events and mark them published. Returns the count.
 
     If a publish fails, the error propagates, but the events the broker confirmed before
     it are still committed as published: fewer duplicates on the next attempt.
     """
-    async with session_factory() as session:
-        outbox = OutboxRepository(session)
-        events = await outbox.lock_unpublished(batch_size)
+    async with uow_factory() as uow:
+        events = await uow.outbox.lock_unpublished(batch_size)
         published = []
         try:
             for event in events:
@@ -48,14 +46,14 @@ async def publish_pending_events(
                 )
                 published.append(event.id)
         finally:
-            await outbox.mark_published(published)
-            await session.commit()
+            await uow.outbox.mark_published(published)
+            await uow.commit()
     return len(events)
 
 
 async def run_relay(settings: Settings, stop: asyncio.Event) -> None:
     engine = create_engine(settings.database_url)
-    session_factory = create_session_factory(engine)
+    uow_factory = unit_of_work_factory(create_session_factory(engine))
     try:
         async with create_broker(settings) as broker:
             await declare_topology(broker, settings)
@@ -64,7 +62,7 @@ async def run_relay(settings: Settings, stop: asyncio.Event) -> None:
             while not stop.is_set():
                 try:
                     published = await publish_pending_events(
-                        session_factory, broker, settings.outbox_batch_size
+                        uow_factory, broker, settings.outbox_batch_size
                     )
                     failures = 0
                 except Exception:

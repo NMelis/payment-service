@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.messaging import PAYMENTS_NEW_ROUTING_KEY, PAYMENTS_QUEUE
 from app.models import OutboxEvent
+from app.uow import UnitOfWorkFactory
 from app.workers.outbox_relay import publish_pending_events
 
 
@@ -41,12 +42,12 @@ async def unpublished(session_factory: async_sessionmaker) -> list[OutboxEvent]:
 
 
 async def test_publishes_pending_events_and_marks_them_published(
-    session_factory: async_sessionmaker, broker: RabbitBroker
+    session_factory: async_sessionmaker, uow_factory: UnitOfWorkFactory, broker: RabbitBroker
 ) -> None:
     events = await add_events(session_factory, 3)
 
-    assert await publish_pending_events(session_factory, broker, batch_size=10) == 3
-    assert await publish_pending_events(session_factory, broker, batch_size=10) == 0
+    assert await publish_pending_events(uow_factory, broker, batch_size=10) == 3
+    assert await publish_pending_events(uow_factory, broker, batch_size=10) == 0
 
     messages = await drain(broker)
     assert {m.message_id: json.loads(m.body) for m in messages} == {
@@ -57,29 +58,29 @@ async def test_publishes_pending_events_and_marks_them_published(
 
 
 async def test_publishes_in_batches(
-    session_factory: async_sessionmaker, broker: RabbitBroker
+    session_factory: async_sessionmaker, uow_factory: UnitOfWorkFactory, broker: RabbitBroker
 ) -> None:
     await add_events(session_factory, 3)
 
-    assert await publish_pending_events(session_factory, broker, batch_size=2) == 2
+    assert await publish_pending_events(uow_factory, broker, batch_size=2) == 2
     assert len(await unpublished(session_factory)) == 1
 
 
 async def test_unroutable_event_stays_pending(
-    session_factory: async_sessionmaker, broker: RabbitBroker
+    session_factory: async_sessionmaker, uow_factory: UnitOfWorkFactory, broker: RabbitBroker
 ) -> None:
     # No queue is bound for this routing key: RabbitMQ returns the message, and that must
     # be an error rather than a silently lost event marked as published.
     await add_events(session_factory, 1, routing_key="nowhere")
 
     with pytest.raises(PublishError):
-        await publish_pending_events(session_factory, broker, batch_size=10)
+        await publish_pending_events(uow_factory, broker, batch_size=10)
 
     assert len(await unpublished(session_factory)) == 1
 
 
 async def test_events_confirmed_before_a_failure_stay_published(
-    session_factory: async_sessionmaker, broker: RabbitBroker
+    session_factory: async_sessionmaker, uow_factory: UnitOfWorkFactory, broker: RabbitBroker
 ) -> None:
     # Separate commits give the events distinct created_at, i.e. a known publish order.
     [first] = await add_events(session_factory, 1)
@@ -87,19 +88,19 @@ async def test_events_confirmed_before_a_failure_stay_published(
     await add_events(session_factory, 1)
 
     with pytest.raises(PublishError):
-        await publish_pending_events(session_factory, broker, batch_size=10)
+        await publish_pending_events(uow_factory, broker, batch_size=10)
 
     assert [m.message_id for m in await drain(broker)] == [str(first.id)]
     assert len(await unpublished(session_factory)) == 2
 
 
 async def test_parallel_relays_do_not_publish_an_event_twice(
-    session_factory: async_sessionmaker, broker: RabbitBroker
+    session_factory: async_sessionmaker, uow_factory: UnitOfWorkFactory, broker: RabbitBroker
 ) -> None:
     await add_events(session_factory, 20)
 
     published = await asyncio.gather(
-        *(publish_pending_events(session_factory, broker, batch_size=5) for _ in range(4))
+        *(publish_pending_events(uow_factory, broker, batch_size=5) for _ in range(4))
     )
 
     assert sum(published) == 20

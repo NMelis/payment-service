@@ -9,6 +9,7 @@ from app.dto import PaymentDTO
 from app.models import Payment, PaymentStatus
 from app.services.gateway import PaymentGatewayEmulator
 from app.services.processing import PaymentNotFoundError, process_payment
+from app.uow import UnitOfWorkFactory
 from tests.fakes import FakeGateway, WebhookReceiver, create_pending_payment
 
 
@@ -19,13 +20,13 @@ async def get_payment(session_factory: async_sessionmaker, payment_id) -> Paymen
 
 @pytest.mark.parametrize("outcome", [PaymentStatus.SUCCEEDED, PaymentStatus.FAILED])
 async def test_stores_gateway_result_and_sends_webhook(
-    session_factory: async_sessionmaker, outcome: PaymentStatus
+    session_factory: async_sessionmaker, uow_factory: UnitOfWorkFactory, outcome: PaymentStatus
 ) -> None:
     payment_id = await create_pending_payment(session_factory)
     receiver = WebhookReceiver()
 
     async with receiver.client() as http_client:
-        await process_payment(payment_id, session_factory, FakeGateway(outcome), http_client)
+        await process_payment(payment_id, uow_factory, FakeGateway(outcome), http_client)
 
     payment = await get_payment(session_factory, payment_id)
     assert payment.status == outcome
@@ -43,14 +44,15 @@ async def test_stores_gateway_result_and_sends_webhook(
 
 async def test_redelivery_resends_webhook_without_charging_again(
     session_factory: async_sessionmaker,
+    uow_factory: UnitOfWorkFactory,
 ) -> None:
     payment_id = await create_pending_payment(session_factory)
     gateway = FakeGateway(PaymentStatus.SUCCEEDED, PaymentStatus.FAILED)
     receiver = WebhookReceiver()
 
     async with receiver.client() as http_client:
-        await process_payment(payment_id, session_factory, gateway, http_client)
-        await process_payment(payment_id, session_factory, gateway, http_client)
+        await process_payment(payment_id, uow_factory, gateway, http_client)
+        await process_payment(payment_id, uow_factory, gateway, http_client)
 
     assert gateway.calls == 1
     assert [p["status"] for p in receiver.payloads] == ["succeeded", "succeeded"]
@@ -58,6 +60,7 @@ async def test_redelivery_resends_webhook_without_charging_again(
 
 async def test_concurrent_duplicates_agree_on_one_result(
     session_factory: async_sessionmaker,
+    uow_factory: UnitOfWorkFactory,
 ) -> None:
     payment_id = await create_pending_payment(session_factory)
     # Both deliveries see a pending payment; the gateway answers them differently.
@@ -66,15 +69,17 @@ async def test_concurrent_duplicates_agree_on_one_result(
 
     async with receiver.client() as http_client:
         await asyncio.gather(
-            process_payment(payment_id, session_factory, gateway, http_client),
-            process_payment(payment_id, session_factory, gateway, http_client),
+            process_payment(payment_id, uow_factory, gateway, http_client),
+            process_payment(payment_id, uow_factory, gateway, http_client),
         )
 
     stored = (await get_payment(session_factory, payment_id)).status
     assert [p["status"] for p in receiver.payloads] == [stored.value, stored.value]
 
 
-async def test_webhook_error_response_raises(session_factory: async_sessionmaker) -> None:
+async def test_webhook_error_response_raises(
+    session_factory: async_sessionmaker, uow_factory: UnitOfWorkFactory
+) -> None:
     payment_id = await create_pending_payment(session_factory)
     receiver = WebhookReceiver()
     receiver.status_codes = [503]
@@ -82,19 +87,19 @@ async def test_webhook_error_response_raises(session_factory: async_sessionmaker
     async with receiver.client() as http_client:
         with pytest.raises(httpx.HTTPStatusError):
             await process_payment(
-                payment_id, session_factory, FakeGateway(PaymentStatus.SUCCEEDED), http_client
+                payment_id, uow_factory, FakeGateway(PaymentStatus.SUCCEEDED), http_client
             )
 
     # The result is stored before the webhook, so a retry only has to resend it.
     assert (await get_payment(session_factory, payment_id)).status == PaymentStatus.SUCCEEDED
 
 
-async def test_unknown_payment_raises(session_factory: async_sessionmaker) -> None:
+async def test_unknown_payment_raises(uow_factory: UnitOfWorkFactory) -> None:
     gateway = FakeGateway(PaymentStatus.SUCCEEDED)
 
     async with WebhookReceiver().client() as http_client:
         with pytest.raises(PaymentNotFoundError):
-            await process_payment(uuid.uuid4(), session_factory, gateway, http_client)
+            await process_payment(uuid.uuid4(), uow_factory, gateway, http_client)
 
     assert gateway.calls == 0
 

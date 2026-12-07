@@ -14,7 +14,6 @@ import logging
 import httpx
 from faststream import AckPolicy, FastStream
 from faststream.rabbit import Channel, RabbitBroker, RabbitMessage
-from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import Settings, get_settings
 from app.db import create_engine, create_session_factory
@@ -30,13 +29,14 @@ from app.messaging import (
 from app.schemas import PaymentCreatedEvent
 from app.services.gateway import PaymentGatewayEmulator
 from app.services.processing import PaymentGateway, PaymentNotFoundError, process_payment
+from app.uow import UnitOfWorkFactory, unit_of_work_factory
 
 logger = logging.getLogger(__name__)
 
 
 def build_consumer(
     settings: Settings,
-    session_factory: async_sessionmaker,
+    uow_factory: UnitOfWorkFactory,
     gateway: PaymentGateway,
     http_client: httpx.AsyncClient,
 ) -> RabbitBroker:
@@ -54,7 +54,7 @@ def build_consumer(
     async def handle_payment_created(event: PaymentCreatedEvent, message: RabbitMessage) -> None:
         attempt = int(message.headers.get(ATTEMPT_HEADER, 1))
         try:
-            await process_payment(event.payment_id, session_factory, gateway, http_client)
+            await process_payment(event.payment_id, uow_factory, gateway, http_client)
         except PaymentNotFoundError:
             # Payment and event are committed together, so a retry can't fix this.
             logger.error("Payment %s does not exist, dead-lettering", event.payment_id)
@@ -109,7 +109,8 @@ def create_app() -> FastStream:
         max_delay=settings.gateway_max_delay,
         success_rate=settings.gateway_success_rate,
     )
-    broker = build_consumer(settings, create_session_factory(engine), gateway, http_client)
+    uow_factory = unit_of_work_factory(create_session_factory(engine))
+    broker = build_consumer(settings, uow_factory, gateway, http_client)
     app = FastStream(broker)
 
     @app.on_startup

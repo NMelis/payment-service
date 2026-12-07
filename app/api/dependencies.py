@@ -4,7 +4,8 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import APIKeyHeader
-from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.uow import UnitOfWork
 
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
@@ -22,9 +23,9 @@ async def verify_api_key(
         )
 
 
-async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
-    async with request.app.state.session_factory() as session:
-        yield session
+async def get_unit_of_work(request: Request) -> AsyncIterator[UnitOfWork]:
+    async with request.app.state.uow_factory() as uow:
+        yield uow
 
 
-SessionDep = Annotated[AsyncSession, Depends(get_session)]
+UnitOfWorkDep = Annotated[UnitOfWork, Depends(get_unit_of_work)]

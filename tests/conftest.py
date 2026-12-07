@@ -29,6 +29,7 @@ from app.messaging import (
     declare_topology,
     retry_queue,
 )
+from app.uow import UnitOfWorkFactory, unit_of_work_factory
 from app.workers.consumer import build_consumer
 from tests.fakes import FakeGateway, StartConsumer, WebhookReceiver
 
@@ -89,6 +90,11 @@ async def session_factory(settings: Settings) -> AsyncIterator[async_sessionmake
     await engine.dispose()
 
 
+@pytest.fixture(scope="session")
+def uow_factory(session_factory: async_sessionmaker) -> UnitOfWorkFactory:
+    return unit_of_work_factory(session_factory)
+
+
 @pytest.fixture(autouse=True)
 async def clean_tables(session_factory: async_sessionmaker) -> None:
     async with session_factory() as session:
@@ -98,7 +104,8 @@ async def clean_tables(session_factory: async_sessionmaker) -> None:
 
 @pytest.fixture
 async def client(
-    settings: Settings, session_factory: async_sessionmaker
+    settings: Settings,
+    session_factory: async_sessionmaker,  # creates the test database
 ) -> AsyncIterator[AsyncClient]:
     app = create_app(settings)
     async with (
@@ -152,7 +159,7 @@ def receiver() -> WebhookReceiver:
 @pytest.fixture
 async def start_consumer(
     settings: Settings,
-    session_factory: async_sessionmaker,
+    uow_factory: UnitOfWorkFactory,
     broker: RabbitBroker,  # declares the topology and purges the queues
     receiver: WebhookReceiver,
 ) -> AsyncIterator[StartConsumer]:
@@ -162,7 +169,7 @@ async def start_consumer(
 
         async def start(gateway: FakeGateway, **settings_overrides) -> None:
             consumer_settings = settings.model_copy(update=settings_overrides)
-            consumer = build_consumer(consumer_settings, session_factory, gateway, http_client)
+            consumer = build_consumer(consumer_settings, uow_factory, gateway, http_client)
             await consumer.start()
             consumers.append(consumer)
 
