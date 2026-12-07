@@ -1,6 +1,6 @@
 """Consumer of `payments.new`: charges the payment, stores the result, sends the webhook.
 
-Run with: faststream run app.workers.consumer:create_app --factory
+Run with: python -m app.workers.consumer
 
 Failures are retried through the broker, not by sleeping in the handler: the message is
 republished to a delay queue (see app.messaging) and acked, so the handler slot is free
@@ -8,6 +8,7 @@ during the backoff and pending retries survive a consumer restart. After
 `max_attempts` failures the message is rejected and RabbitMQ dead-letters it to the DLQ.
 """
 
+import asyncio
 import logging
 
 import httpx
@@ -59,7 +60,8 @@ def build_consumer(
             raise
         except Exception:
             if attempt >= settings.max_attempts:
-                logger.exception(
+                # FastStream logs the traceback when the exception propagates.
+                logger.error(
                     "Payment %s failed after %d attempts, dead-lettering",
                     event.payment_id,
                     attempt,
@@ -120,3 +122,10 @@ def create_app() -> FastStream:
         await engine.dispose()
 
     return app
+
+
+if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    asyncio.run(create_app().run())  # stops gracefully on SIGINT / SIGTERM

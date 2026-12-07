@@ -1,3 +1,18 @@
+x-app: &app
+  build: .
+  image: payment-service
+  environment:
+    DATABASE_URL: postgresql+asyncpg://payments:payments@postgres:5432/payments
+    RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+    API_KEY: ${API_KEY:-dev-secret-key}
+  restart: unless-stopped
+
+x-after-migrations: &after-migrations
+  postgres:
+    condition: service_healthy
+  migrate:
+    condition: service_completed_successfully
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -27,6 +42,50 @@ services:
       interval: 5s
       timeout: 10s
       retries: 30
+
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: ["uvicorn", "app.api.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on: *after-migrations
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  outbox-relay:
+    <<: *app
+    command: ["python", "-m", "app.workers.outbox_relay"]
+    depends_on:
+      <<: *after-migrations
+      rabbitmq:
+        condition: service_healthy
+
+  consumer:
+    <<: *app
+    command: ["python", "-m", "app.workers.consumer"]
+    # Lets in-flight payments (2-5 s each) finish on `docker compose stop`.
+    stop_grace_period: 30s
+    depends_on:
+      <<: *after-migrations
+      rabbitmq:
+        condition: service_healthy
+
+  webhook-sink:
+    <<: *app
+    command: ["uvicorn", "tools.webhook_sink:app", "--host", "0.0.0.0", "--port", "9000"]
+    ports:
+      - "${WEBHOOK_SINK_PORT:-9000}:9000"
 
 volumes:
   pgdata:
